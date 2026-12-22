@@ -15,7 +15,9 @@ data class SavedProjectState(
     val voiceMode: VoiceMode,
     val resolution: ResolutionMode,
     val useTransition: Boolean,
-    val bgmUri: Uri?
+    val bgmUri: Uri?,
+    val bgmVolume: Float = 0.25f,
+    val skippedImages: Int = 0
 )
 
 object ProjectStorage {
@@ -29,7 +31,8 @@ object ProjectStorage {
         voiceMode: VoiceMode,
         resolution: ResolutionMode,
         useTransition: Boolean,
-        bgmUri: Uri?
+        bgmUri: Uri?,
+        bgmVolume: Float = 0.25f
     ) {
         val cutsArray = JSONArray()
         cuts.forEach { cut ->
@@ -52,6 +55,7 @@ object ProjectStorage {
             put("resolution", resolution.name)
             put("useTransition", useTransition)
             put("bgmUri", bgmUri?.toString() ?: "")
+            put("bgmVolume", bgmVolume.toDouble())
         }
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
@@ -64,6 +68,14 @@ object ProjectStorage {
             .contains(KEY_LAST_PROJECT)
     }
 
+    private fun isUriReadable(context: Context, uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openInputStream(uri)?.use { true } ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun load(context: Context): SavedProjectState? {
         val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getString(KEY_LAST_PROJECT, null) ?: return null
@@ -71,9 +83,17 @@ object ProjectStorage {
             val root = JSONObject(raw)
             val arr = root.optJSONArray("cuts") ?: JSONArray()
             val cuts = mutableListOf<CutItem>()
+            var skippedImages = 0
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
                 val uriStr = obj.optString("imageUri", "")
+                val parsedUri = if (uriStr.isNotBlank()) Uri.parse(uriStr) else null
+                val validUri = if (parsedUri != null && isUriReadable(context, parsedUri)) {
+                    parsedUri
+                } else {
+                    if (parsedUri != null) skippedImages++
+                    null
+                }
                 cuts.add(
                     CutItem(
                         id = obj.optInt("id", i + 1),
@@ -81,19 +101,24 @@ object ProjectStorage {
                         script = obj.optString("script", ""),
                         subtitle = obj.optString("subtitle", ""),
                         durationSec = obj.optDouble("durationSec", 5.0).toFloat(),
-                        imageUri = if (uriStr.isNotBlank()) Uri.parse(uriStr) else null,
+                        imageUri = validUri,
                         selected = obj.optBoolean("selected", true)
                     )
                 )
             }
             val bgmStr = root.optString("bgmUri", "")
+            val parsedBgm = if (bgmStr.isNotBlank()) Uri.parse(bgmStr) else null
+            val validBgm = if (parsedBgm != null && isUriReadable(context, parsedBgm)) parsedBgm else null
+
             SavedProjectState(
                 cuts = cuts,
                 bgMode = runCatching { BgMode.valueOf(root.optString("bgMode")) }.getOrDefault(BgMode.BLUR),
                 voiceMode = runCatching { VoiceMode.valueOf(root.optString("voiceMode")) }.getOrDefault(VoiceMode.LOCAL_TTS),
                 resolution = runCatching { ResolutionMode.valueOf(root.optString("resolution")) }.getOrDefault(ResolutionMode.FHD_1080),
                 useTransition = root.optBoolean("useTransition", true),
-                bgmUri = if (bgmStr.isNotBlank()) Uri.parse(bgmStr) else null
+                bgmUri = validBgm,
+                bgmVolume = root.optDouble("bgmVolume", 0.25).toFloat().coerceIn(0f, 1f),
+                skippedImages = skippedImages
             )
         } catch (_: Throwable) {
             null

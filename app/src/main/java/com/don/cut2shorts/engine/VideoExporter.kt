@@ -2,6 +2,7 @@ package com.don.cut2shorts.engine
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,6 +12,7 @@ import com.arthenica.ffmpegkit.ReturnCode
 import com.don.cut2shorts.model.BgMode
 import com.don.cut2shorts.model.CutItem
 import com.don.cut2shorts.model.ResolutionMode
+import com.don.cut2shorts.model.VoiceMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -39,13 +41,29 @@ object VideoExporter {
         }
     }
 
+    private fun readAudioDurationSec(file: File): Float {
+        val mmr = MediaMetadataRetriever()
+        return try {
+            mmr.setDataSource(file.absolutePath)
+            val ms = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            ms / 1000f
+        } catch (_: Throwable) {
+            0f
+        } finally {
+            runCatching { mmr.release() }
+        }
+    }
+
     suspend fun exportToGallery(
         context: Context,
         cuts: List<CutItem>,
         bgMode: BgMode,
         resolution: ResolutionMode,
         useTransition: Boolean,
+        voiceMode: VoiceMode = VoiceMode.LOCAL_TTS,
+        ttsHelper: TtsHelper? = null,
         bgmUri: Uri? = null,
+        bgmVolume: Float = 0.25f,
         onProgress: (Float, String) -> Unit = { _, _ -> },
         onLog: (String) -> Unit
     ): Result<ExportResult> = withContext(Dispatchers.IO) {
@@ -57,61 +75,117 @@ object VideoExporter {
                 return@withContext Result.failure(IllegalArgumentException("선택된 이미지 컷이 없습니다."))
             }
 
+            // 1) TTS WAV 생성 및 컷 길이 자동 동기화 (TTS가 컷보다 길면 자동 연장)
+            val effectiveDurations = active.map { it.durationSec }.toMutableList()
+            val ttsFiles = arrayOfNulls<File>(active.size)
+
+            if (voiceMode == VoiceMode.LOCAL_TTS && ttsHelper != null) {
+                onLog("대사(TTS) 음성 파일 생성 및 길이 분석 중...")
+                active.forEachIndexed { idx, cut ->
+                    if (cut.script.isNotBlank()) {
+                        val wavFile = File(workDir, "tts_$idx.wav")
+                        val ok = ttsHelper.synthesizeToFile(cut.script, wavFile)
+                        if (ok && wavFile.exists() && wavFile.length() > 0L) {
+                            ttsFiles[idx] = wavFile
+                            val audioSec = readAudioDurationSec(wavFile)
+                            if (audioSec + 0.35f > effectiveDurations[idx]) {
+                                effectiveDurations[idx] = audioSec + 0.35f
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2) 이미지 및 자막 PNG 준비
+            val w = resolution.width
+            val h = resolution.height
             val inputFiles = active.mapIndexed { idx, cut ->
                 val out = File(workDir, "cut_$idx.jpg")
                 context.contentResolver.openInputStream(cut.imageUri!!)?.use { input ->
                     out.outputStream().use { output -> input.copyTo(output) }
                 }
-                out to cut.durationSec
+                val subText = cut.subtitle.ifBlank { cut.script }.trim()
+                val subFile = if (subText.isNotBlank()) {
+                    val f = File(workDir, "sub_$idx.png")
+                    if (SubtitleRenderer.renderSubtitlePng(subText, w, h, f)) f else null
+                } else null
+                Triple(out, effectiveDurations[idx], subFile)
             }
 
-            val w = resolution.width
-            val h = resolution.height
             val args = mutableListOf<String>()
             val filterParts = mutableListOf<String>()
+            var nextInputIdx = 0
 
-            inputFiles.forEachIndexed { idx, (file, dur) ->
+            // 비디오 입력 추가
+            val cutVideoTags = mutableListOf<String>()
+            inputFiles.forEachIndexed { idx, (file, dur, subFile) ->
                 val paddedDur = if (useTransition && idx < inputFiles.lastIndex) dur + XFADE_SEC else dur
                 val paddedDurStr = String.format(Locale.US, "%.2f", paddedDur)
+                val imgIdx = nextInputIdx++
                 args.addAll(listOf("-loop", "1", "-t", paddedDurStr, "-i", file.absolutePath))
 
+                val baseTag = "[bv$idx]"
                 val scaleFilter = when (bgMode) {
                     BgMode.BLUR ->
-                        "[$idx:v]split=2[bg$idx][fg$idx];" +
+                        "[$imgIdx:v]split=2[bg$idx][fg$idx];" +
                         "[bg$idx]scale=$w:$h:force_original_aspect_ratio=increase,crop=$w:$h,boxblur=20:10[b$idx];" +
                         "[fg$idx]scale=$w:$h:force_original_aspect_ratio=decrease[f$idx];" +
-                        "[b$idx][f$idx]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p[v$idx]"
+                        "[b$idx][f$idx]overlay=(W-w)/2:(H-h)/2,setsar=1,format=yuv420p$baseTag"
                     BgMode.SOLID ->
-                        "[$idx:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
-                        "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:#080D1A,setsar=1,format=yuv420p[v$idx]"
+                        "[$imgIdx:v]scale=$w:$h:force_original_aspect_ratio=decrease," +
+                        "pad=$w:$h:(ow-iw)/2:(oh-ih)/2:#080D1A,setsar=1,format=yuv420p$baseTag"
                     BgMode.CROP ->
-                        "[$idx:v]scale=$w:$h:force_original_aspect_ratio=increase," +
-                        "crop=$w:$h,setsar=1,format=yuv420p[v$idx]"
+                        "[$imgIdx:v]scale=$w:$h:force_original_aspect_ratio=increase," +
+                        "crop=$w:$h,setsar=1,format=yuv420p$baseTag"
                 }
                 filterParts.add(scaleFilter)
+
+                if (subFile != null) {
+                    val subIdx = nextInputIdx++
+                    args.addAll(listOf("-loop", "1", "-t", paddedDurStr, "-i", subFile.absolutePath))
+                    val outTag = "[v$idx]"
+                    filterParts.add("${baseTag}[$subIdx:v]overlay=0:0:shortest=1$outTag")
+                    cutVideoTags.add(outTag)
+                } else {
+                    cutVideoTags.add(baseTag)
+                }
             }
 
-            val lastStream = if (inputFiles.size == 1) {
-                "[v0]"
+            // 컷 전환(xfade) 또는 이어붙이기(concat)
+            val lastStream = if (cutVideoTags.size == 1) {
+                cutVideoTags[0]
             } else if (useTransition) {
-                var prev = "[v0]"
-                var offset = inputFiles[0].second - XFADE_SEC
-                for (i in 1 until inputFiles.size) {
+                var prev = cutVideoTags[0]
+                var offset = effectiveDurations[0] - XFADE_SEC
+                for (i in 1 until cutVideoTags.size) {
                     val outTag = "[xf$i]"
-                    val offsetStr = String.format(Locale.US, "%.2f", offset)
-                    filterParts.add("${prev}[v$i]xfade=transition=fade:duration=$XFADE_SEC:offset=$offsetStr$outTag")
+                    val offsetStr = String.format(Locale.US, "%.2f", offset.coerceAtLeast(0f))
+                    filterParts.add("${prev}${cutVideoTags[i]}xfade=transition=fade:duration=$XFADE_SEC:offset=$offsetStr$outTag")
                     prev = outTag
-                    offset += inputFiles[i].second - XFADE_SEC
+                    offset += effectiveDurations[i] - XFADE_SEC
                 }
                 prev
             } else {
-                val concatInputs = (inputFiles.indices).joinToString("") { "[v$it]" }
-                filterParts.add("${concatInputs}concat=n=${inputFiles.size}:v=1:a=0[vout]")
+                val concatInputs = cutVideoTags.joinToString("")
+                filterParts.add("${concatInputs}concat=n=${cutVideoTags.size}:v=1:a=0[vout]")
                 "[vout]"
             }
 
-            val outFile = File(workDir, "cut2shorts_${System.currentTimeMillis()}.mp4")
-            val filterComplex = filterParts.joinToString(";")
+            // 3) 오디오 입력 (TTS WAV + BGM) 및 믹싱
+            val ttsAudioItems = mutableListOf<Pair<File, Long>>()
+            var curStartMs = 0L
+            effectiveDurations.forEachIndexed { idx, dur ->
+                val wav = ttsFiles[idx]
+                if (wav != null) {
+                    ttsAudioItems.add(wav to curStartMs)
+                }
+                val stepSec = if (useTransition && idx < effectiveDurations.lastIndex) {
+                    (dur - XFADE_SEC).coerceAtLeast(0.5f)
+                } else {
+                    dur
+                }
+                curStartMs += (stepSec * 1000f).toLong()
+            }
 
             val bgmFile = if (bgmUri != null) {
                 try {
@@ -125,16 +199,46 @@ object VideoExporter {
                 }
             } else null
 
-            val bgmInputIdx = inputFiles.size
-            if (bgmFile != null) {
-                args.addAll(listOf("-stream_loop", "-1", "-i", bgmFile.absolutePath))
+            val audioStreamTags = mutableListOf<String>()
+            val audioFilterParts = mutableListOf<String>()
+
+            ttsAudioItems.forEachIndexed { i, (wav, delayMs) ->
+                val idx = nextInputIdx++
+                args.addAll(listOf("-i", wav.absolutePath))
+                val tag = "[tts$i]"
+                audioFilterParts.add("[$idx:a]adelay=${delayMs}|${delayMs},volume=1.5$tag")
+                audioStreamTags.add(tag)
             }
 
-            args.addAll(listOf("-filter_complex", filterComplex, "-map", lastStream))
             if (bgmFile != null) {
+                val idx = nextInputIdx++
+                args.addAll(listOf("-stream_loop", "-1", "-i", bgmFile.absolutePath))
+                val tag = "[bgm]"
+                val volStr = String.format(Locale.US, "%.2f", bgmVolume.coerceIn(0f, 1f))
+                audioFilterParts.add("[$idx:a]volume=$volStr$tag")
+                audioStreamTags.add(tag)
+            }
+
+            val filterComplex = filterParts.joinToString(";")
+            val finalFilterComplex = if (audioFilterParts.isNotEmpty()) {
+                val mixTag = "[aout]"
+                val mixInputs = audioStreamTags.joinToString("")
+                val mixFilter = if (audioStreamTags.size == 1) {
+                    "${audioFilterParts[0].substringBeforeLast("[")}$mixTag"
+                } else {
+                    "${audioFilterParts.joinToString(";")};${mixInputs}amix=inputs=${audioStreamTags.size}:duration=longest:normalize=0$mixTag"
+                }
+                "$filterComplex;$mixFilter"
+            } else {
+                filterComplex
+            }
+
+            val outFile = File(workDir, "cut2shorts_${System.currentTimeMillis()}.mp4")
+            args.addAll(listOf("-filter_complex", finalFilterComplex, "-map", lastStream))
+            if (audioFilterParts.isNotEmpty()) {
                 args.addAll(
                     listOf(
-                        "-map", "$bgmInputIdx:a:0",
+                        "-map", "[aout]",
                         "-c:a", "aac",
                         "-b:a", "128k",
                         "-shortest"
@@ -152,9 +256,15 @@ object VideoExporter {
                 )
             )
 
-            val totalDurationMs = (calcFinalDurationSec(active, useTransition) * 1000f).toLong().coerceAtLeast(1000L)
+            val totalSum = effectiveDurations.sum()
+            val totalFinalSec = if (useTransition && effectiveDurations.size > 1) {
+                (totalSum - (effectiveDurations.size - 1) * XFADE_SEC).coerceAtLeast(1f)
+            } else {
+                totalSum.coerceAtLeast(1f)
+            }
+            val totalDurationMs = (totalFinalSec * 1000f).toLong().coerceAtLeast(1000L)
             val startTimeMs = System.currentTimeMillis()
-            onLog("FFmpeg 로컬 인코딩 시작 (예상 시간 계산 중...)")
+            onLog("FFmpeg 로컬 인코딩 시작 (자막·오디오 포함, 예상 시간 계산 중...)")
             onProgress(0f, "인코딩 준비 중...")
 
             val session = suspendCancellableCoroutine { cont ->

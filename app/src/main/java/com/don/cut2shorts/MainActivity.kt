@@ -8,8 +8,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.util.Log
 import android.view.HapticFeedbackConstants
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -63,6 +65,16 @@ private val BgDeep = Color(0xFF080D1A)
 private val CardSurface = Color(0xFF11192E)
 private val CardBorder = Color(0xFF263554)
 private val AccentCyan = Color(0xFF38BDF8)
+
+private fun getDisplayName(context: android.content.Context, uri: Uri): String {
+    return try {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        } ?: uri.lastPathSegment ?: "선택된 음악"
+    } catch (_: Throwable) {
+        "선택된 음악"
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var monetization: MonetizationManager
@@ -136,6 +148,7 @@ fun Cut2ShortsApp(
     var resolution by remember { mutableStateOf(ResolutionMode.FHD_1080) }
     var useTransition by remember { mutableStateOf(true) }
     var bgmUri by remember { mutableStateOf<Uri?>(null) }
+    var bgmVolume by remember { mutableFloatStateOf(0.25f) }
 
     var isExporting by remember { mutableStateOf(false) }
     var exportStatus by remember { mutableStateOf("") }
@@ -143,6 +156,18 @@ fun Cut2ShortsApp(
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var exportedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var showHelpDialog by remember { mutableStateOf(false) }
+
+    // 인코딩 중 화면 꺼짐 방지
+    DisposableEffect(isExporting) {
+        if (isExporting) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
@@ -243,7 +268,8 @@ fun Cut2ShortsApp(
                                     voiceMode = voiceMode,
                                     resolution = resolution,
                                     useTransition = useTransition,
-                                    bgmUri = bgmUri
+                                    bgmUri = bgmUri,
+                                    bgmVolume = bgmVolume
                                 )
                                 isExporting = true
                                 exportProgress = 0f
@@ -257,7 +283,10 @@ fun Cut2ShortsApp(
                                             bgMode = bgMode,
                                             resolution = resolution,
                                             useTransition = useTransition,
+                                            voiceMode = voiceMode,
+                                            ttsHelper = ttsHelper,
                                             bgmUri = bgmUri,
+                                            bgmVolume = bgmVolume,
                                             onProgress = { progress, message ->
                                                 exportProgress = progress
                                                 exportStatus = message
@@ -413,7 +442,13 @@ fun Cut2ShortsApp(
                                 resolution = saved.resolution
                                 useTransition = saved.useTransition
                                 bgmUri = saved.bgmUri
-                                Toast.makeText(context, "이전 작업을 불러왔습니다. (${saved.cuts.size}컷)", Toast.LENGTH_SHORT).show()
+                                bgmVolume = saved.bgmVolume
+                                val msg = if (saved.skippedImages > 0) {
+                                    "이전 작업을 불러왔습니다. (삭제/만료된 이미지 ${saved.skippedImages}장 제외)"
+                                } else {
+                                    "이전 작업을 불러왔습니다. (${saved.cuts.size}컷)"
+                                }
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             } else {
                                 Toast.makeText(context, "저장된 이전 작업이 없습니다.", Toast.LENGTH_SHORT).show()
                             }
@@ -497,10 +532,50 @@ fun Cut2ShortsApp(
                                                     fontSize = 14.sp
                                                 )
                                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text("${item.durationSec}초", color = AccentCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (index > 0) {
+                                                                cuts = cuts.toMutableList().also { list ->
+                                                                    val tmp = list[index - 1]
+                                                                    list[index - 1] = list[index]
+                                                                    list[index] = tmp
+                                                                }
+                                                            }
+                                                        },
+                                                        enabled = index > 0,
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.ArrowUpward,
+                                                            contentDescription = "위로 이동",
+                                                            tint = if (index > 0) AccentCyan else Color.DarkGray,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (index < cuts.lastIndex) {
+                                                                cuts = cuts.toMutableList().also { list ->
+                                                                    val tmp = list[index + 1]
+                                                                    list[index + 1] = list[index]
+                                                                    list[index] = tmp
+                                                                }
+                                                            }
+                                                        },
+                                                        enabled = index < cuts.lastIndex,
+                                                        modifier = Modifier.size(28.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.ArrowDownward,
+                                                            contentDescription = "아래로 이동",
+                                                            tint = if (index < cuts.lastIndex) AccentCyan else Color.DarkGray,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                    Text("${item.durationSec}초", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                                     IconButton(
                                                         onClick = { cuts = cuts.filterNot { it.id == item.id } },
-                                                        modifier = Modifier.size(32.dp)
+                                                        modifier = Modifier.size(28.dp)
                                                     ) {
                                                         Icon(Icons.Default.Delete, contentDescription = "컷 삭제", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
                                                     }
@@ -634,7 +709,31 @@ fun Cut2ShortsApp(
                                     TextButton(onClick = { bgmUri = null }) {
                                         Text("해제", color = Color(0xFFF87171), fontSize = 12.sp)
                                     }
-                                    Text("선택됨", color = Color.LightGray, fontSize = 12.sp)
+                                    Text(
+                                        getDisplayName(context, bgmUri!!),
+                                        color = Color.LightGray,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            if (bgmUri != null) {
+                                Column {
+                                    Text(
+                                        "배경음악 볼륨: ${(bgmVolume * 100).toInt()}%",
+                                        color = Color.LightGray,
+                                        fontSize = 12.sp
+                                    )
+                                    Slider(
+                                        value = bgmVolume,
+                                        onValueChange = { bgmVolume = it },
+                                        valueRange = 0f..1f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = AccentCyan,
+                                            activeTrackColor = AccentCyan
+                                        )
+                                    )
                                 }
                             }
                             Text("출력 해상도 (H.264 · yuv420p 고정)", color = Color.White, fontWeight = FontWeight.Bold)
