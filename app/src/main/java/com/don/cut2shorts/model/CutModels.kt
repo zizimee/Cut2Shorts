@@ -29,6 +29,8 @@ enum class ResolutionMode(val label: String, val width: Int, val height: Int) {
 }
 
 object DefaultPilotData {
+    fun emptyProject(): List<CutItem> = emptyList()
+
     fun sampleCuts(): List<CutItem> = listOf(
         CutItem(1, "1컷 (훅)", "잠깐! 등본 뗄 때 아직도 창구부터 가세요?", 4.0f),
         CutItem(2, "2컷 (창구)", "창구 가서 바로 떼면 400원 그냥 나가거든요.", 5.0f),

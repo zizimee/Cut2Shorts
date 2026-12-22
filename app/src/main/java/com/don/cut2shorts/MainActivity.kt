@@ -11,9 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,7 +29,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.don.cut2shorts.engine.MediaValidator
 import com.don.cut2shorts.engine.TtsHelper
+import com.don.cut2shorts.engine.ValidationResult
 import com.don.cut2shorts.engine.VideoExporter
 import com.don.cut2shorts.model.*
 import com.don.cut2shorts.monetization.MonetizationManager
@@ -84,7 +85,7 @@ fun Cut2ShortsApp(
     val isPro by monetization.isProUser.collectAsState()
 
     var currentStep by remember { mutableIntStateOf(1) }
-    var cuts by remember { mutableStateOf(DefaultPilotData.sampleCuts()) }
+    var cuts by remember { mutableStateOf(DefaultPilotData.emptyProject()) }
     var bgMode by remember { mutableStateOf(BgMode.BLUR) }
     var voiceMode by remember { mutableStateOf(VoiceMode.LOCAL_TTS) }
     var resolution by remember { mutableStateOf(ResolutionMode.FHD_1080) }
@@ -93,16 +94,50 @@ fun Cut2ShortsApp(
     var exportStatus by remember { mutableStateOf("") }
 
     val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 6)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 10)
     ) { uris ->
         if (uris.isNotEmpty()) {
-            cuts = cuts.mapIndexed { idx, item ->
-                if (idx < uris.size) item.copy(imageUri = uris[idx], selected = true) else item
+            val validItems = mutableListOf<CutItem>()
+            var rejectedCount = 0
+            var lastError = ""
+            val startId = (cuts.maxOfOrNull { it.id } ?: 0) + 1
+
+            uris.forEachIndexed { idx, uri ->
+                when (val check = MediaValidator.validateImage(context, uri)) {
+                    is ValidationResult.Ok -> {
+                        validItems.add(
+                            CutItem(
+                                id = startId + idx,
+                                title = "${cuts.size + validItems.size + 1}컷",
+                                script = "",
+                                durationSec = 5.0f,
+                                imageUri = uri,
+                                selected = true
+                            )
+                        )
+                    }
+                    is ValidationResult.Error -> {
+                        rejectedCount++
+                        lastError = check.reason
+                    }
+                }
+            }
+
+            if (validItems.isNotEmpty()) {
+                cuts = cuts + validItems
+            }
+            if (rejectedCount > 0) {
+                Toast.makeText(
+                    context,
+                    "${rejectedCount}개 파일 제외됨: $lastError",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
     }
 
     val totalSec = VideoExporter.calcFinalDurationSec(cuts, useTransition)
+    val hasValidImages = cuts.any { it.selected && it.imageUri != null }
 
     Scaffold(
         containerColor = BgDeep,
@@ -125,8 +160,16 @@ fun Cut2ShortsApp(
                         onClick = {
                             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                             if (currentStep < 2) {
-                                currentStep = 2
+                                if (cuts.isEmpty()) {
+                                    Toast.makeText(context, "먼저 컷(이미지)을 1장 이상 추가해 주세요.", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    currentStep = 2
+                                }
                             } else {
+                                if (!hasValidImages) {
+                                    Toast.makeText(context, "렌더링할 이미지가 포함된 컷이 없습니다.", Toast.LENGTH_SHORT).show()
+                                    return@Button
+                                }
                                 isExporting = true
                                 currentStep = 3
                                 scope.launch {
@@ -155,7 +198,7 @@ fun Cut2ShortsApp(
                         enabled = !isExporting
                     ) {
                         Text(
-                            text = if (currentStep == 1) "다음: 오디오·출력 설정"
+                            text = if (currentStep == 1) "다음: 오디오·출력 설정 (${cuts.size}컷 · ${"%.1f".format(totalSec)}초)"
                             else "${"%.1f".format(totalSec)}초 MP4 만들기 (H.264)",
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp
@@ -169,7 +212,6 @@ fun Cut2ShortsApp(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
             Row(
@@ -201,7 +243,7 @@ fun Cut2ShortsApp(
                             color = if (active) AccentCyan else Color.LightGray,
                             fontSize = 12.sp,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp)
                         )
                     }
                 }
@@ -210,54 +252,132 @@ fun Cut2ShortsApp(
             Spacer(Modifier.height(16.dp))
 
             if (currentStep == 1) {
-                OutlinedButton(
-                    onClick = {
-                        imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    border = BorderStroke(1.dp, AccentCyan)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = AccentCyan)
-                    Spacer(Modifier.width(8.dp))
-                    Text("갤러리에서 웹툰 이미지(최대 6장) 불러오기", color = AccentCyan)
+                    OutlinedButton(
+                        onClick = {
+                            imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.weight(1.4f),
+                        border = BorderStroke(1.dp, AccentCyan)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("이미지 추가 (최대 10장)", color = AccentCyan, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            cuts = DefaultPilotData.sampleCuts()
+                            Toast.makeText(context, "예시 6컷을 불러왔습니다.", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.weight(1f),
+                        border = BorderStroke(1.dp, CardBorder)
+                    ) {
+                        Text("예시 6컷 불러오기", color = Color.LightGray, fontSize = 12.sp)
+                    }
                 }
+
                 Spacer(Modifier.height(12.dp))
 
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier.height(420.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    itemsIndexed(cuts) { index, item ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = CardSurface,
-                            border = BorderStroke(1.dp, if (item.selected) AccentCyan else CardBorder)
+                if (cuts.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CardSurface,
+                        border = BorderStroke(1.dp, CardBorder),
+                        modifier = Modifier.fillMaxWidth().weight(1f)
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(24.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(item.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("${item.durationSec}초", color = AccentCyan, fontSize = 12.sp)
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Text(item.script, color = Color.LightGray, fontSize = 11.sp, maxLines = 2)
-                                Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    TextButton(onClick = {
-                                        val next = (item.durationSec - 0.5f).coerceAtLeast(1.0f)
-                                        cuts = cuts.toMutableList().also { it[index] = item.copy(durationSec = next) }
-                                    }) { Text("-0.5s") }
-                                    TextButton(onClick = {
-                                        val next = (item.durationSec + 0.5f).coerceAtMost(15.0f)
-                                        cuts = cuts.toMutableList().also { it[index] = item.copy(durationSec = next) }
-                                    }) { Text("+0.5s") }
-                                    IconButton(onClick = { ttsHelper.speak(item.script) }) {
-                                        Icon(Icons.Default.VolumeUp, contentDescription = "미리듣기", tint = AccentCyan)
+                            Icon(Icons.Default.AddPhotoAlternate, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(48.dp))
+                            Spacer(Modifier.height(12.dp))
+                            Text("아직 등록된 컷이 없습니다.", color = Color.White, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "상단 '이미지 추가'로 원하는 사진(JPG/PNG/WebP)을\n자유롭게 등록해 나만의 쇼츠를 만들어 보세요.",
+                                color = Color.LightGray,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(cuts, key = { _, item -> item.id }) { index, item ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = CardSurface,
+                                border = BorderStroke(1.dp, if (item.selected) AccentCyan else CardBorder)
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "${index + 1}컷" + if (item.imageUri == null) " (예시)" else "",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text("${item.durationSec}초", color = AccentCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                            IconButton(
+                                                onClick = { cuts = cuts.filterNot { it.id == item.id } },
+                                                modifier = Modifier.size(32.dp)
+                                            ) {
+                                                Icon(Icons.Default.Delete, contentDescription = "컷 삭제", tint = Color(0xFFF87171), modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(6.dp))
+
+                                    OutlinedTextField(
+                                        value = item.script,
+                                        onValueChange = { newText ->
+                                            cuts = cuts.toMutableList().also {
+                                                it[index] = item.copy(script = newText)
+                                            }
+                                        },
+                                        label = { Text("대사 / 자막 입력", fontSize = 11.sp) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        maxLines = 2,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = AccentCyan,
+                                            unfocusedBorderColor = CardBorder,
+                                            focusedTextColor = Color.White,
+                                            unfocusedTextColor = Color.White
+                                        )
+                                    )
+
+                                    Spacer(Modifier.height(6.dp))
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            TextButton(onClick = {
+                                                val next = (item.durationSec - 0.5f).coerceAtLeast(1.0f)
+                                                cuts = cuts.toMutableList().also { it[index] = item.copy(durationSec = next) }
+                                            }) { Text("-0.5s") }
+                                            TextButton(onClick = {
+                                                val next = (item.durationSec + 0.5f).coerceAtMost(15.0f)
+                                                cuts = cuts.toMutableList().also { it[index] = item.copy(durationSec = next) }
+                                            }) { Text("+0.5s") }
+                                        }
+                                        IconButton(onClick = { ttsHelper.speak(item.script) }) {
+                                            Icon(Icons.Default.VolumeUp, contentDescription = "대사 미리듣기", tint = AccentCyan)
+                                        }
                                     }
                                 }
                             }
@@ -265,50 +385,52 @@ fun Cut2ShortsApp(
                     }
                 }
             } else if (currentStep == 2) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = CardSurface,
-                    border = BorderStroke(1.dp, CardBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("배경 비율 처리", color = Color.White, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            BgMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = bgMode == mode,
-                                    onClick = { bgMode = mode },
-                                    label = { Text(mode.label, fontSize = 11.sp) }
-                                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = CardSurface,
+                        border = BorderStroke(1.dp, CardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("배경 비율 처리", color = Color.White, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                BgMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = bgMode == mode,
+                                        onClick = { bgMode = mode },
+                                        label = { Text(mode.label, fontSize = 11.sp) }
+                                    )
+                                }
                             }
-                        }
-                        Text("음성 모드", color = Color.White, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            VoiceMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = voiceMode == mode,
-                                    onClick = { voiceMode = mode },
-                                    label = { Text(mode.label, fontSize = 11.sp) }
-                                )
+                            Text("음성 모드", color = Color.White, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                VoiceMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = voiceMode == mode,
+                                        onClick = { voiceMode = mode },
+                                        label = { Text(mode.label, fontSize = 11.sp) }
+                                    )
+                                }
                             }
-                        }
-                        Text("출력 해상도 (H.264 · yuv420p 고정)", color = Color.White, fontWeight = FontWeight.Bold)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ResolutionMode.entries.forEach { mode ->
-                                FilterChip(
-                                    selected = resolution == mode,
-                                    onClick = { resolution = mode },
-                                    label = { Text(mode.label) }
-                                )
+                            Text("출력 해상도 (H.264 · yuv420p 고정)", color = Color.White, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                ResolutionMode.entries.forEach { mode ->
+                                    FilterChip(
+                                        selected = resolution == mode,
+                                        onClick = { resolution = mode },
+                                        label = { Text(mode.label) }
+                                    )
+                                }
                             }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("크로스페이드 전환(0.5초) 보정", color = Color.LightGray, fontSize = 13.sp)
-                            Switch(checked = useTransition, onCheckedChange = { useTransition = it })
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("크로스페이드 전환(0.5초) 보정", color = Color.LightGray, fontSize = 13.sp)
+                                Switch(checked = useTransition, onCheckedChange = { useTransition = it })
+                            }
                         }
                     }
                 }

@@ -14,6 +14,7 @@ import com.don.cut2shorts.model.ResolutionMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 object VideoExporter {
 
@@ -61,8 +62,9 @@ object VideoExporter {
 
             inputFiles.forEachIndexed { idx, (file, dur) ->
                 val paddedDur = if (useTransition && idx < inputFiles.lastIndex) dur + XFADE_SEC else dur
-                val paddedDurStr = String.format(java.util.Locale.US, "%.2f", paddedDur)
-                inputArgs.append("-loop 1 -t $paddedDurStr -i \"${file.absolutePath}\" ")
+                val paddedDurStr = String.format(Locale.US, "%.2f", paddedDur)
+                inputArgs.append("-loop 1 -t $paddedDurStr -i "${file.absolutePath}" ")
+
                 val scaleFilter = when (bgMode) {
                     BgMode.BLUR ->
                         "[$idx:v]split=2[bg$idx][fg$idx];" +
@@ -86,7 +88,7 @@ object VideoExporter {
                 var offset = inputFiles[0].second - XFADE_SEC
                 for (i in 1 until inputFiles.size) {
                     val outTag = "[xf$i]"
-                    val offsetStr = String.format(java.util.Locale.US, "%.2f", offset)
+                    val offsetStr = String.format(Locale.US, "%.2f", offset)
                     filterParts.add("${prev}[v$i]xfade=transition=fade:duration=$XFADE_SEC:offset=$offsetStr$outTag")
                     prev = outTag
                     offset += inputFiles[i].second - XFADE_SEC
@@ -98,10 +100,11 @@ object VideoExporter {
                 "[vout]"
             }
 
-           val outFile = File(workDir, "cut2shorts_${System.currentTimeMillis()}.mp4")
+            val outFile = File(workDir, "cut2shorts_${System.currentTimeMillis()}.mp4")
             val filterComplex = filterParts.joinToString(";")
-            val cmd = "${inputArgs}-filter_complex \"$filterComplex\" -map \"$lastStream\" " +
-                    "-c:v libx264 -pix_fmt yuv420p -r 30 -movflags +faststart \"${outFile.absolutePath}\""
+            val cmd = "${inputArgs}-filter_complex "$filterComplex" -map "$lastStream" " +
+                    "-c:v libx264 -pix_fmt yuv420p -r 30 -movflags +faststart "${outFile.absolutePath}""
+
             onLog("FFmpeg 로컬 인코딩 시작 (H.264 · yuv420p)...")
             val session = FFmpegKit.execute(cmd)
 
