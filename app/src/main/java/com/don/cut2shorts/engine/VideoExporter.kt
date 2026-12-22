@@ -63,7 +63,7 @@ object VideoExporter {
             inputFiles.forEachIndexed { idx, (file, dur) ->
                 val paddedDur = if (useTransition && idx < inputFiles.lastIndex) dur + XFADE_SEC else dur
                 val paddedDurStr = String.format(Locale.US, "%.2f", paddedDur)
-                inputArgs.append("-loop 1 -t $paddedDurStr -i "${file.absolutePath}" ")
+                inputArgs.append("-loop 1 -t $paddedDurStr -i '${file.absolutePath}' ")
 
                 val scaleFilter = when (bgMode) {
                     BgMode.BLUR ->
@@ -102,9 +102,9 @@ object VideoExporter {
 
             val outFile = File(workDir, "cut2shorts_${System.currentTimeMillis()}.mp4")
             val filterComplex = filterParts.joinToString(";")
-            val cmd = "${inputArgs}-filter_complex "$filterComplex" -map "$lastStream" " +
-                    "-c:v libx264 -pix_fmt yuv420p -r 30 -movflags +faststart "${outFile.absolutePath}""
-
+            val cmd = "${inputArgs}-filter_complex '$filterComplex' -map '$lastStream' " +
+                    "-c:v libx264 -pix_fmt yuv420p -r 30 -movflags +faststart '${outFile.absolutePath}'"
+            
             onLog("FFmpeg 로컬 인코딩 시작 (H.264 · yuv420p)...")
             val session = FFmpegKit.execute(cmd)
 
