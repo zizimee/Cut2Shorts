@@ -85,4 +85,5 @@ dependencies {
 
     // Local FFmpeg (H.264 / yuv420p) - app/libs/*.aar 로컬 직접 참조
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.aar", "*.jar"))))
+    implementation("com.arthenica:smart-exception-java:0.2.1")
 }

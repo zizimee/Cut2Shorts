@@ -51,6 +51,33 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 크래시 로그를 파일(crash_log.txt)에 자동 저장
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val trace = android.util.Log.getStackTraceString(throwable)
+                openFileOutput("crash_log.txt", MODE_PRIVATE).use {
+                    it.write(trace.toByteArray())
+                }
+            } catch (_: Throwable) {}
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
+
+        // 직전 실행에서 튕긴 로그가 있으면 팝업으로 표시 + 클립보드 복사
+        val crashFile = java.io.File(filesDir, "crash_log.txt")
+        if (crashFile.exists()) {
+            val savedLog = crashFile.readText()
+            crashFile.delete()
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("crash_log", savedLog))
+            Toast.makeText(this, "직전 오류 로그가 클립보드에 복사되었습니다.", Toast.LENGTH_LONG).show()
+            android.app.AlertDialog.Builder(this)
+                .setTitle("직전 오류 로그 (복사됨)")
+                .setMessage(savedLog.take(1500))
+                .setPositiveButton("확인", null)
+                .show()
+        }
+
         monetization = MonetizationManager(this).also { it.initialize() }
         ttsHelper = TtsHelper(this)
 
