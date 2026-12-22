@@ -780,16 +780,13 @@ fun Cut2ShortsApp(
                 ) {
                     Text("1. 이미지 등록", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Text(
-                        "• JPG, PNG, WebP 형식 (최대 10장, 20MB 이하)
-• 최소 해상도 200x200px 이상 권장",
+                        "• JPG, PNG, WebP 형식 (최대 10장, 20MB 이하)\n• 최소 해상도 200x200px 이상 권장",
                         color = Color.LightGray,
                         fontSize = 12.sp
                     )
                     Text("2. 대사(TTS) vs 자막(화면 표시) 구분", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Text(
-                        "• 대사: 자연스럽게 읽히는 구어체로 작성
-• 자막: 한눈에 들어오도록 핵심만 짧게 작성
-• 자막을 비워 두면 대사 내용이 대신 쓰입니다.",
+                        "• 대사: 자연스럽게 읽히는 구어체로 작성\n• 자막: 한눈에 들어오도록 핵심만 짧게 작성\n• 자막을 비워 두면 대사 내용이 대신 쓰입니다.",
                         color = Color.LightGray,
                         fontSize = 12.sp
                     )
@@ -803,17 +800,16 @@ fun Cut2ShortsApp(
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text("작성 샘플 (예시)", color = AccentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text("대사(TTS): "창구 가서 바로 떼면 사백 원 그냥 나가거든요."", color = Color.White, fontSize = 11.sp)
-                            Text("자막(화면): "창구 발급 = 400원"", color = Color(0xFFFDE047), fontSize = 11.sp)
+                            Text("대사(TTS): \"창구 가서 바로 떼면 사백 원 그냥 나가거든요.\"", color = Color.White, fontSize = 11.sp)
+                            Text("자막(화면): \"창구 발급 = 400원\"", color = Color(0xFFFDE047), fontSize = 11.sp)
                             Spacer(Modifier.height(4.dp))
-                            Text("대사(TTS): "파일로 제출할 거면 정부24에서 무료로 발급받으세요!"", color = Color.White, fontSize = 11.sp)
-                            Text("자막(화면): "정부24 파일 = 0원 (무료)"", color = Color(0xFFFDE047), fontSize = 11.sp)
+                            Text("대사(TTS): \"파일로 제출할 거면 정부24에서 무료로 발급받으세요!\"", color = Color.White, fontSize = 11.sp)
+                            Text("자막(화면): \"정부24 파일 = 0원 (무료)\"", color = Color(0xFFFDE047), fontSize = 11.sp)
                         }
                     }
                     Text("3. 컷 시간 조절 팁", color = AccentCyan, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     Text(
-                        "• 훅(첫 컷): 3~4초로 짧고 강하게
-• 본문 컷: 4~5초, 요약/CTA: 4초 내외 권장",
+                        "• 훅(첫 컷): 3~4초로 짧고 강하게\n• 본문 컷: 4~5초, 요약/CTA: 4초 내외 권장",
                         color = Color.LightGray,
                         fontSize = 12.sp
                     )
