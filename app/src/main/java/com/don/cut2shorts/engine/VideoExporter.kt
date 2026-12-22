@@ -57,13 +57,13 @@ object VideoExporter {
 
             val w = resolution.width
             val h = resolution.height
-            val inputArgs = StringBuilder()
+            val args = mutableListOf<String>()
             val filterParts = mutableListOf<String>()
 
             inputFiles.forEachIndexed { idx, (file, dur) ->
                 val paddedDur = if (useTransition && idx < inputFiles.lastIndex) dur + XFADE_SEC else dur
                 val paddedDurStr = String.format(Locale.US, "%.2f", paddedDur)
-                inputArgs.append("-loop 1 -t $paddedDurStr -i "${file.absolutePath}" ")
+                args.addAll(listOf("-loop", "1", "-t", paddedDurStr, "-i", file.absolutePath))
 
                 val scaleFilter = when (bgMode) {
                     BgMode.BLUR ->
@@ -102,11 +102,21 @@ object VideoExporter {
 
             val outFile = File(workDir, "cut2shorts_${System.currentTimeMillis()}.mp4")
             val filterComplex = filterParts.joinToString(";")
-            val cmd = "${inputArgs}-filter_complex "$filterComplex" -map "$lastStream" " +
-                    "-c:v libx264 -pix_fmt yuv420p -r 30 -movflags +faststart "${outFile.absolutePath}""
+            args.addAll(
+                listOf(
+                    "-filter_complex", filterComplex,
+                    "-map", lastStream,
+                    "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p",
+                    "-r", "30",
+                    "-movflags", "+faststart",
+                    "-y",
+                    outFile.absolutePath
+                )
+            )
 
             onLog("FFmpeg 로컬 인코딩 시작 (H.264 · yuv420p)...")
-            val session = FFmpegKit.execute(cmd)
+            val session = FFmpegKit.executeWithArguments(args.toTypedArray())
 
             if (!ReturnCode.isSuccess(session.returnCode)) {
                 return@withContext Result.failure(RuntimeException("인코딩 실패: ${session.failStackTrace}"))
