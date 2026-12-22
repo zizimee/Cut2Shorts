@@ -156,6 +156,28 @@ fun Cut2ShortsApp(
     var exportJob by remember { mutableStateOf<Job?>(null) }
     var exportedVideoUri by remember { mutableStateOf<Uri?>(null) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var previewCutId by remember { mutableStateOf<Int?>(null) }
+    var replaceTargetCutId by remember { mutableStateOf<Int?>(null) }
+
+    val singleImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val targetId = replaceTargetCutId
+        replaceTargetCutId = null
+        if (uri != null && targetId != null) {
+            when (val check = MediaValidator.validateImage(context, uri)) {
+                is ValidationResult.Ok -> {
+                    cuts = cuts.map { cut ->
+                        if (cut.id == targetId) cut.copy(imageUri = uri) else cut
+                    }
+                    Toast.makeText(context, "이미지가 변경되었습니다.", Toast.LENGTH_SHORT).show()
+                }
+                is ValidationResult.Error -> {
+                    Toast.makeText(context, "변경 실패: ${check.reason}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     // 인코딩 중 화면 꺼짐 방지
     DisposableEffect(isExporting) {
@@ -514,10 +536,32 @@ fun Cut2ShortsApp(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         verticalAlignment = Alignment.Top
                                     ) {
-                                        CutThumbnail(
-                                            uri = item.imageUri,
-                                            modifier = Modifier.width(60.dp).height(80.dp)
-                                        )
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            CutThumbnail(
+                                                uri = item.imageUri,
+                                                modifier = Modifier
+                                                    .width(60.dp)
+                                                    .height(80.dp)
+                                                    .clickable { previewCutId = item.id }
+                                            )
+                                            Text(
+                                                text = if (item.imageUri == null) "등록" else "변경",
+                                                color = AccentCyan,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier
+                                                    .clickable {
+                                                        replaceTargetCutId = item.id
+                                                        singleImagePicker.launch(
+                                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                        )
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
 
                                         Column(modifier = Modifier.weight(1f)) {
                                             Row(
@@ -929,6 +973,95 @@ fun Cut2ShortsApp(
                     }
                 ) {
                     Text("예시 6컷 바로 적용", color = Color.LightGray)
+                }
+            }
+        )
+    }
+
+    val previewCut = previewCutId?.let { id -> cuts.find { it.id == id } }
+    if (previewCut != null) {
+        val previewIndex = cuts.indexOfFirst { it.id == previewCut.id }
+        val previewBitmap by produceState<Bitmap?>(initialValue = null, key1 = previewCut.imageUri) {
+            value = if (previewCut.imageUri == null) {
+                null
+            } else {
+                withContext(Dispatchers.IO) {
+                    try {
+                        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        context.contentResolver.openInputStream(previewCut.imageUri)?.use {
+                            BitmapFactory.decodeStream(it, null, opts)
+                        }
+                        val targetPx = 1280
+                        var sample = 1
+                        while (opts.outWidth / sample > targetPx || opts.outHeight / sample > targetPx) {
+                            sample *= 2
+                        }
+                        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        context.contentResolver.openInputStream(previewCut.imageUri)?.use {
+                            BitmapFactory.decodeStream(it, null, decodeOpts)
+                        }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { previewCutId = null },
+            containerColor = CardSurface,
+            title = {
+                Text(
+                    "${previewIndex + 1}컷 이미지 미리보기",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 220.dp, max = 420.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (previewBitmap != null) {
+                        Image(
+                            bitmap = previewBitmap!!.asImageBitmap(),
+                            contentDescription = "확대 이미지",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+                    } else {
+                        Text(
+                            if (previewCut.imageUri == null) "등록된 이미지가 없습니다.\n아래 버튼으로 이미지를 추가하세요."
+                            else "이미지를 불러오는 중...",
+                            color = Color.LightGray,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        replaceTargetCutId = previewCut.id
+                        singleImagePicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentCyan,
+                        contentColor = BgDeep
+                    )
+                ) {
+                    Text(if (previewCut.imageUri == null) "이미지 등록" else "이미지 변경", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { previewCutId = null }) {
+                    Text("닫기", color = Color.LightGray)
                 }
             }
         )
