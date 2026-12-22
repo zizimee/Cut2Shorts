@@ -456,8 +456,7 @@ fun Cut2ShortsApp(
                             Text("아직 등록된 컷이 없습니다.", color = Color.White, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "상단 '이미지 추가'로 원하는 사진(JPG/PNG/WebP)을
-자유롭게 등록해 나만의 쇼츠를 만들어 보세요.",
+                                "상단 '이미지 추가'로 원하는 사진(JPG/PNG/WebP)을\n자유롭게 등록해 나만의 쇼츠를 만들어 보세요.",
                                 color = Color.LightGray,
                                 fontSize = 12.sp
                             )
