@@ -11,10 +11,18 @@ import com.arthenica.ffmpegkit.ReturnCode
 import com.don.cut2shorts.model.BgMode
 import com.don.cut2shorts.model.CutItem
 import com.don.cut2shorts.model.ResolutionMode
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import kotlin.coroutines.resume
+
+data class ExportResult(
+    val displayName: String,
+    val videoUri: Uri
+)
 
 object VideoExporter {
 
@@ -38,15 +46,17 @@ object VideoExporter {
         resolution: ResolutionMode,
         useTransition: Boolean,
         bgmUri: Uri? = null,
+        onProgress: (Float, String) -> Unit = { _, _ -> },
         onLog: (String) -> Unit
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<ExportResult> = withContext(Dispatchers.IO) {
+        val workDir = File(context.cacheDir, "render_${System.currentTimeMillis()}").apply { mkdirs() }
         try {
             val active = cuts.filter { it.selected && it.imageUri != null }
             if (active.isEmpty()) {
+                workDir.deleteRecursively()
                 return@withContext Result.failure(IllegalArgumentException("선택된 이미지 컷이 없습니다."))
             }
 
-            val workDir = File(context.cacheDir, "render_${System.currentTimeMillis()}").apply { mkdirs() }
             val inputFiles = active.mapIndexed { idx, cut ->
                 val out = File(workDir, "cut_$idx.jpg")
                 context.contentResolver.openInputStream(cut.imageUri!!)?.use { input ->
@@ -102,10 +112,37 @@ object VideoExporter {
 
             val outFile = File(workDir, "cut2shorts_${System.currentTimeMillis()}.mp4")
             val filterComplex = filterParts.joinToString(";")
+
+            val bgmFile = if (bgmUri != null) {
+                try {
+                    val out = File(workDir, "bgm_input.mp3")
+                    context.contentResolver.openInputStream(bgmUri)?.use { input ->
+                        out.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (out.exists() && out.length() > 0L) out else null
+                } catch (_: Throwable) {
+                    null
+                }
+            } else null
+
+            val bgmInputIdx = inputFiles.size
+            if (bgmFile != null) {
+                args.addAll(listOf("-stream_loop", "-1", "-i", bgmFile.absolutePath))
+            }
+
+            args.addAll(listOf("-filter_complex", filterComplex, "-map", lastStream))
+            if (bgmFile != null) {
+                args.addAll(
+                    listOf(
+                        "-map", "$bgmInputIdx:a:0",
+                        "-c:a", "aac",
+                        "-b:a", "128k",
+                        "-shortest"
+                    )
+                )
+            }
             args.addAll(
                 listOf(
-                    "-filter_complex", filterComplex,
-                    "-map", lastStream,
                     "-c:v", "libx264",
                     "-pix_fmt", "yuv420p",
                     "-r", "30",
@@ -115,13 +152,52 @@ object VideoExporter {
                 )
             )
 
-            onLog("FFmpeg 로컬 인코딩 시작 (H.264 · yuv420p)...")
-            val session = FFmpegKit.executeWithArguments(args.toTypedArray())
+            val totalDurationMs = (calcFinalDurationSec(active, useTransition) * 1000f).toLong().coerceAtLeast(1000L)
+            val startTimeMs = System.currentTimeMillis()
+            onLog("FFmpeg 로컬 인코딩 시작 (예상 시간 계산 중...)")
+            onProgress(0f, "인코딩 준비 중...")
 
+            val session = suspendCancellableCoroutine { cont ->
+                val runningSession = FFmpegKit.executeWithArgumentsAsync(
+                    args.toTypedArray(),
+                    { completedSession ->
+                        if (cont.isActive) cont.resume(completedSession)
+                    },
+                    { },
+                    { stats ->
+                        val processedMs = stats.time.toLong().coerceAtLeast(0L)
+                        if (processedMs > 0L) {
+                            val progress = (processedMs.toFloat() / totalDurationMs).coerceIn(0f, 0.99f)
+                            val elapsedMs = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(1L)
+                            val totalEstimatedMs = (elapsedMs / progress).toLong()
+                            val remainSec = ((totalEstimatedMs - elapsedMs) / 1000L).coerceAtLeast(0L)
+
+                            val etaText = if (remainSec >= 60) {
+                                "약 ${remainSec / 60}분 ${remainSec % 60}초 남음"
+                            } else {
+                                "약 ${remainSec}초 남음"
+                            }
+                            val pct = (progress * 100).toInt()
+                            onProgress(progress, "인코딩 중... $pct% ($etaText)")
+                            onLog("인코딩 진행률: $pct% · $etaText")
+                        }
+                    }
+                )
+                cont.invokeOnCancellation {
+                    FFmpegKit.cancel(runningSession.sessionId)
+                }
+            }
+
+            if (ReturnCode.isCancel(session.returnCode)) {
+                workDir.deleteRecursively()
+                return@withContext Result.failure(CancellationException("인코딩이 취소되었습니다."))
+            }
             if (!ReturnCode.isSuccess(session.returnCode)) {
+                workDir.deleteRecursively()
                 return@withContext Result.failure(RuntimeException("인코딩 실패: ${session.failStackTrace}"))
             }
 
+            onProgress(1f, "갤러리에 저장 중...")
             val displayName = "Cut2Shorts_${System.currentTimeMillis()}.mp4"
             val values = ContentValues().apply {
                 put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
@@ -131,15 +207,23 @@ object VideoExporter {
                 }
             }
             val uri = context.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            if (uri != null) {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    outFile.inputStream().use { inp -> inp.copyTo(out) }
+                ?: run {
+                    workDir.deleteRecursively()
+                    return@withContext Result.failure(RuntimeException("갤러리(MediaStore)에 파일을 생성하지 못했습니다."))
                 }
+
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                outFile.inputStream().use { inp -> inp.copyTo(out) }
             }
             workDir.deleteRecursively()
             onLog("갤러리 저장 완료: Movies/Cut2Shorts/$displayName")
-            Result.success(displayName)
+            Result.success(ExportResult(displayName, uri))
+        } catch (ce: CancellationException) {
+            workDir.deleteRecursively()
+            onLog("인코딩이 취소되었습니다.")
+            throw ce
         } catch (t: Throwable) {
+            workDir.deleteRecursively()
             onLog("오류: ${t.javaClass.simpleName} - ${t.message}")
             Result.failure(t)
         }

@@ -71,6 +71,11 @@ class MonetizationManager(private val context: Context) : PurchasesUpdatedListen
         }
     }
 
+    fun toggleDebugPro() {
+        if (!BuildConfig.DEBUG) return
+        _isProUser.value = !_isProUser.value
+    }
+
     private fun loadInterstitial() {
         InterstitialAd.load(
             context, INTERSTITIAL_AD_UNIT, AdRequest.Builder().build(),
